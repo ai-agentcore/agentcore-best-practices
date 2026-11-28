@@ -1,0 +1,28 @@
+- id: llm-pi-ai
+  config:
+    providers:
+      agentcore:
+        api: openai-completions
+        baseURL: !!js process.env.DSH_MODEL_URL
+        apiKeyEnv: DSH_MODEL_KEY
+        headers: !!js JSON.parse(process.env.DSH_MODEL_HEADERS)
+        models: !!js JSON.parse(process.env.DSH_MODEL_DEFINITION)
+- id: system-prompt
+  config:
+    personaPrefix: !!js process.env.DSH_INSTRUCTION
+- id: skill-filesystem
+  config:
+    includeDefaultRoots: false
+    customSkillDirs: !!js JSON.parse(process.env.DSH_SKILL_DIRS)
+    watch: false
+- insert:
+    - id: agentcore-model-config
+      name: ./dist/dsh-adapter/plugins/model-config.js
+    - id: checkpoint
+      name: ./dist/dsh-adapter/plugins/checkpoint.js
+    - id: assistant-stream
+      name: ./dist/dsh-adapter/plugins/assistant-stream.js
+    - id: agentcore-memory
+      name: ./dist/dsh-adapter/plugins/agentcore-memory.js
+    - id: agent-tools
+      name: ./dist/dsh-adapter/plugins/agent-tools.js
