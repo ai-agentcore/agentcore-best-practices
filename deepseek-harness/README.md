@@ -1,6 +1,8 @@
 # 在 AgentCore 上运行 DeepSeek Harness
 
-这是一套可复用的 TypeScript Agent 运行代码。多个 Agent 可以使用同一份镜像或 ZIP 包，在 AgentCore 中分别配置模型、提示词、Skill 和 MCP。运行时通过 AgentCore SDK 加载配置，由 DeepSeek Harness（DSH）执行对话和工具调用。
+这是一套可复用的 TypeScript Agent 运行代码。多个 Agent 可以使用同一份镜像或 ZIP 包，在 AgentCore 中分别配置模型、提示词、Skill 和 MCP。
+
+运行时通过 AgentCore SDK 加载配置，由 DeepSeek Harness（DSH）执行对话和工具调用。
 
 ## 代码目录
 
