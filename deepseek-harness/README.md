@@ -21,6 +21,40 @@ deepseek-harness/
     └── e2e/verify.mjs   # 已部署 Endpoint 的端到端验收脚本
 ```
 
+## 上传前检查部署包
+
+`scripts/package-code.sh` 从 `linux/amd64` 镜像里把 `/app` 取出来，在 ZIP 根目录打包 `package.json`、`profile.patch.yml`、`dist` 和 `node_modules` 四项，并排除 sourcemap、类型声明、`node_modules/.bin` 以及 npm 隐藏锁文件 `node_modules/.package-lock.json`（`-x '*/.package-lock.json'` 只匹配这个隐藏文件，深层依赖目录里的 `package-lock.json` 仍会留在包内）。所以 ZIP 根目录就是镜像 `/app` 的内容（去掉上述构建副产物），启动入口在包内的相对路径是 `dist/main.js`，与 Dockerfile 末尾的 `CMD ["node","dist/main.js"]` 同一条命令：代码包部署时它相对解压后的包根目录，镜像部署时它相对镜像的工作目录 `/app`。
+
+上传前用只读命令核对包内结构（只读取 ZIP，不改动文件）：
+
+```bash
+zip=/tmp/dsh-practice.zip
+unzip -Z1 "$zip" | cut -d/ -f1 | sort -u     # 顶层条目：dist、node_modules、package.json、profile.patch.yml
+unzip -Z1 "$zip" | grep -x 'dist/main.js'    # 有输出说明启动入口在包里，无输出说明包不完整
+unzip -l "$zip" | tail -n 1                  # 解压后总字节数与条目数（含目录条目）
+```
+
+`unzip` 不可用时，`zipinfo -1 "$zip"` 与 `unzip -Z1 "$zip"` 输出相同。正常包的输出形如：
+
+```text
+# 顶层条目
+dist
+node_modules
+package.json
+profile.patch.yml
+# 启动入口（有输出即存在）
+dist/main.js
+# 解压后字节数与条目数（含目录条目），数值以实际包为准
+   4123456                    1873 files
+```
+
+两种部署用的制品不同，不要混用：
+
+- 代码包部署上传的是上面核对过的 ZIP，由 `package-code.sh` 从镜像生成，控制台部署类型选 Node.js 24。
+- 镜像部署上传的是镜像地址：`docker build --platform linux/amd64 -t dsh-practice .` 之后推送到 Workspace 可访问的镜像仓库，再在控制台填写。脚本只接受 `linux/amd64` 镜像，平台不符会直接报错退出，所以 ZIP 与镜像应来自同一次 `linux/amd64` 构建。
+
+直接把 `deepseek-harness` 目录打成 ZIP 不能用：仓库里没有 `dist` 和 `node_modules`，也没有脚本的排除规则，ZIP 只能由 `package-code.sh` 生成。若顶层多出目录，或缺少 `dist/main.js`，说明用错了镜像或打包路径，回到「在 AgentCore 中部署和使用」第 1 步重跑那两条命令再上传。
+
 ## 目前支持的能力
 
 | 能力 | 使用效果 |
