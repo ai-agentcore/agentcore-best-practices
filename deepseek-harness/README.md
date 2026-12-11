@@ -65,20 +65,22 @@ deepseek-harness/
 
 ## 就绪检查与 503 排查
 
-平台的就绪检查打的是 `/readyz`，由运行进程自己回答，不需要业务凭证：返回 200 和 `{"ready":true}`，表示已加载有效 Agent 配置、可以接业务请求；返回 503 和 `{"ready":false}`，表示进程还在但当前不满足就绪条件。同级的 `/healthz` 固定返回 200，只能说明进程活着，不能代替就绪判断。就绪条件见 `src/endpoint/server.ts` 的 `readiness`：服务不在停机流程中，并且运行时已用当前环境投影成功装配过一次 Agent 配置（`src/agent-config.ts` 里的 `ConfiguredHarness.ready`）。未就绪期间业务请求不会进入对话，运行时直接报 `Agent configuration is unavailable`。
+平台的就绪检查打的是 `/readyz`，由运行进程自己回答，不需要业务凭证：返回 200 和 `{"ready":true}`，表示已加载有效 Agent 配置、可以接业务请求；返回 503 和 `{"ready":false}`，表示进程还在但当前不满足就绪条件。同级的 `/healthz` 固定返回 200，只能说明进程活着，不能代替就绪判断。就绪条件见 `src/endpoint/server.ts` 的 `readiness`：服务不在停机流程中，并且运行时已用当前环境投影成功装配过一次 Agent 配置（`src/agent-config.ts` 里的 `ConfiguredHarness.ready`）。不就绪时业务请求的提示分两种：配置装配失败报 `Agent configuration is unavailable`，停机期间的新请求报 `Service is stopping`。
 
 拿到 503 先分清是哪一类：
 
 - 实例正在停机或替换。服务收到 `SIGTERM`/`SIGINT` 后先转为不就绪，再等在途请求结束，所以重新发布、缩容、实例替换期间的短暂 503 属预期；等新实例就绪后应自行恢复。
-- 配置没有装配成功，或这一轮刷新失败。`ConfiguredHarness` 每 2 秒重读一次 Agent 环境投影，读到的输入必须能完整装配运行时，否则实例一直不就绪。按顺序核对：
+- 已就绪实例的运行中刷新失败。`ConfiguredHarness` 每 2 秒重读一次 Agent 环境投影，实例已经就绪后读到无法装配的输入，就会转为 503；改正后下一轮重读成功即回到 200，不需要重启。这种情况和下面的启动期失败，都要按顺序核对同样几项输入：
   - 环境投影本身是否可用：`AGENTCORE_ENV_PATH` 指向的文件缺失或为空时，加载直接失败。
   - 模型输入是否齐全合法：`AGENTCORE_MODEL_NAME` 必填，并且要能确定模型连接（`AGENTCORE_MODEL_CONNECTION`，或形如 `mc-xxx` 的 `AGENTCORE_MODEL_CONNECTION_ID`）；模型连接必须是 OpenAI 兼容的。
   - 结构化配置能否解析：`DSH_AGENT_TOOLS` 必须是合法 JSON，`skill` 为布尔值，`mcp` 为可选数组，每个 binding 的 `server` 唯一、`tools` 非空，`allowedOwners` 形如 `user-` 加 64 位十六进制；`AGENTCORE_SKILLS` 必须是数组，元素带合法 `name`。
   - 可选输入是否成对、取值合法：模板/规格的名称与版本要成对出现，`DSH_MAX_TOKENS`、`DSH_CONTEXT_SIZE`、`DSH_THINKING_LEVEL` 只接受有效取值。
 
+启动期的配置错误不会给出 503。首次启动或重启时，同样的输入问题发生在 `startup` 阶段：SDK 先等运行时装配成功才开始监听（`src/endpoint/server.ts` 把 `runtime.prepare()` 作为 `startup` 传给 `AgentCoreServer`），`ConfiguredHarness.prepare` 遇到装配错误直接抛出，`src/main.ts` 随后退出，进程以非零码结束、端口始终没打开，就绪探针只会连接失败。这类问题要看实例启动日志里 `node dist/main.js` 的退出码和抛出的错误（例如 `DSH_AGENT_TOOLS` 不是合法 JSON 时的 `SyntaxError`）；SDK 里对应的事件是 `agentcore.server.lifecycle.startup.failed`，但本示例没有注入 logger，默认不会输出，需要自己接入日志才能看到。
+
 日志方面，`dsh.config.applied` 带 `revision`，表示一次配置装配生效；已就绪的实例在刷新失败时还会出现 `dsh.config.refresh_failed`。这条警告不带具体原因，具体错误要回到上面几项输入逐项核对。改好配置不用重启，下一轮重读成功后 `/readyz` 会自动回到 200。
 
-仓库测试覆盖了其中两种行为，可以当作核对依据，但不是所有 503 的唯一原因：`tests/endpoint.test.mjs` 里服务启动后 `/readyz` 返回 200；`tests/agent-config.test.mjs` 里把 `DSH_AGENT_TOOLS` 发布成非法 JSON，等运行时重读后 `/readyz` 变成 503，改回合法配置又回到 200。平台网关或入口自己摘流时也可能给出 503，那种响应不一定来自本进程——如果响应体不是 `{"ready":false}`，先确认请求确实打到了实例的监听地址。就绪检查也不探测 MCP：`tests/agent-tools.test.mjs` 断言启动就绪时不向 MCP 发请求，所以 MCP 不可达不会表现为 503，工具相关的问题要看对话响应和运行日志。
+仓库测试覆盖了其中两种 200/503 行为，可以当作核对依据，但不是所有 503 的唯一原因：`tests/endpoint.test.mjs` 里服务启动后 `/readyz` 返回 200；`tests/agent-config.test.mjs` 里在实例运行中把 `DSH_AGENT_TOOLS` 发布成非法 JSON，等运行时重读后 `/readyz` 变成 503，改回合法配置又回到 200（启动期出现同样的错误会让进程退出而不返回 503，仓库测试没有覆盖这一情况）。平台网关或入口自己摘流时也可能给出 503，那种响应不一定来自本进程——如果连接不上，或者响应体不是 `{"ready":false}`，先确认进程是否真的在运行、有没有在启动阶段退出，再查网关是否摘流。就绪检查也不探测 MCP：`tests/agent-tools.test.mjs` 断言启动就绪时不向 MCP 发请求，所以 MCP 不可达不会表现为 503，工具相关的问题要看对话响应和运行日志。
 
 在实例内部检查时，直接访问服务的监听地址即可，不需要业务凭证。下面的 `<listen-host>` 和 `<port>` 是占位值，对应部署时的 `DSH_LISTEN_HOST` 和 `PORT`；镜像默认监听 `0.0.0.0:9000`，在容器里可以用 `127.0.0.1:9000`。镜像基于 `node:24-bookworm-slim`，没有附带 `curl`，用 `node` 取状态码和响应体最直接：
 
