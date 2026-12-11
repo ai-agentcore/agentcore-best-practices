@@ -29,17 +29,23 @@ Environment variables:
                                 path, for example https://agent.example.com/agents/my-agent
   AGENTCORE_ENDPOINT_API_KEY    Fixed API Key ingress, sent as x-api-key.
   AGENTCORE_USER_JWT            User JWT ingress, sent as x-agentcore-accessor-jwt.
-  TEST_THREAD                   Session ID shared by both steps of seed/restore and
-                                memory-seed/memory-recall. Defaults to a random UUID.
-  TEST_MARKER                   Marker written by seed and memory-seed, then recalled.
+  TEST_THREAD                   Session ID. Required by seed, restore, memory-seed and
+                                memory-recall, which run in two steps under the same session;
+                                memory-recall reads its second step from <TEST_THREAD>-recall.
+                                skill and agui-skill never require it and fall back to a
+                                random UUID.
+  TEST_MARKER                   Marker written by seed and memory-seed, recalled by restore and
+                                memory-recall. Required by those four two-step modes.
 
+seed, restore, memory-seed and memory-recall are two-step modes: set both TEST_THREAD and
+TEST_MARKER, because each step of a pair runs as a separate process.
 Credentials are only sent over HTTPS unless the Endpoint host is localhost. --help runs without
 an Endpoint, without credentials and without network access.
 
 Exit codes:
   0  verification passed, or --help was requested
   1  verification failed
-  2  usage error: unknown mode, or missing or invalid AGENTCORE_ENDPOINT`;
+  2  usage error: unknown mode, more than one mode argument, or missing or invalid AGENTCORE_ENDPOINT`;
 
 class UsageError extends Error {}
 
@@ -51,12 +57,17 @@ function usageFailure(message) {
 
 function parseArguments(argv) {
   const options = { help: false, mode: DEFAULT_MODE };
-  for (let index = 0; index < argv.length; index++) {
-    const argument = argv[index];
+  const modes = [];
+  for (const argument of argv) {
     if (argument === '-h' || argument === '--help') options.help = true;
     else if (argument.startsWith('-')) throw new UsageError(`unknown option ${argument}`);
-    else options.mode = argument;
+    else modes.push(argument);
   }
+  if (modes.length > 1) {
+    throw new UsageError(`expected one mode argument, got ${modes.length}: "${modes.join(' ')}". `
+      + `Valid modes: ${Object.keys(MODES).join(', ')}`);
+  }
+  if (modes.length === 1) options.mode = modes[0];
   return options;
 }
 
@@ -75,7 +86,7 @@ function resolveEndpoint(env) {
       + 'agent path, for example https://agent.example.com/agents/my-agent');
   }
   if (endpoint.protocol !== 'https:' && endpoint.protocol !== 'http:') {
-    throw new UsageError('AGENTCORE_ENDPOINT must use the https:// scheme; http:// is only allowed for localhost');
+    throw new UsageError('AGENTCORE_ENDPOINT must use the http:// or https:// scheme');
   }
   endpoint.pathname = endpoint.pathname.replace(/\/?$/, '/');
   return endpoint;

@@ -36,6 +36,15 @@ test('--help lists the modes and environment variables without an Endpoint, cred
   }
 });
 
+test('--help states the two-step requirements of seed, restore, memory-seed and memory-recall', () => {
+  const { stdout } = run(['--help']);
+  assert.match(stdout, /Required by seed, restore, memory-seed and\s+memory-recall/);
+  assert.match(stdout, /Required by those four two-step modes/);
+  assert.ok(stdout.includes('<TEST_THREAD>-recall'), 'memory-recall does not document its session suffix');
+  assert.match(stdout, /skill and agui-skill never require it and fall back to a\s+random UUID/);
+  assert.match(stdout, /two-step modes: set both TEST_THREAD and\s+TEST_MARKER/);
+});
+
 test('--help wins over an invalid mode and still exits 0', () => {
   const result = run(['bogus', '--help']);
   assert.equal(result.status, 0, result.stderr);
@@ -68,8 +77,21 @@ test('an invalid Endpoint is reported without echoing the configured value', () 
   const unsupported = run([], { AGENTCORE_ENDPOINT: 'ftp://agent.example.com/demo' });
   assert.equal(unsupported.status, 2, unsupported.stderr);
   assert.equal(unsupported.networkRequest, null);
-  assert.match(unsupported.stderr, /must use the https:\/\/ scheme/);
+  assert.match(unsupported.stderr, /must use the http:\/\/ or https:\/\/ scheme/);
   assert.ok(!unsupported.stderr.includes('ftp://'), 'the configured value must not be printed');
+});
+
+test('plain HTTP stays usable; HTTPS is required only when credentials are sent', () => {
+  const anonymous = run(['agui-skill'], { AGENTCORE_ENDPOINT: 'http://agent.example.com/demo' });
+  assert.notEqual(anonymous.status, 2, `a plain HTTP Endpoint must not be a usage error: ${anonymous.stderr}`);
+  assert.match(anonymous.networkRequest ?? '', /^http:\/\/agent\.example\.com\/demo\/ag-ui\/agent$/);
+
+  for (const credentials of ['AGENTCORE_ENDPOINT_API_KEY', 'AGENTCORE_USER_JWT']) {
+    const guarded = run(['skill'], { AGENTCORE_ENDPOINT: 'http://agent.example.com/demo', [credentials]: 'fixture' });
+    assert.equal(guarded.status, 1);
+    assert.equal(guarded.networkRequest, null);
+    assert.match(guarded.stderr, /Use HTTPS when sending Endpoint credentials/);
+  }
 });
 
 test('an unknown option or mode is rejected before any network call', () => {
@@ -82,6 +104,16 @@ test('an unknown option or mode is rejected before any network call', () => {
   assert.equal(mode.status, 2, mode.stderr);
   assert.equal(mode.networkRequest, null);
   for (const name of modes) assert.ok(mode.stderr.includes(name), `error omits ${name}`);
+});
+
+test('a second positional argument is a usage error instead of silently switching modes', () => {
+  for (const args of [['agui-skill', 'seed'], ['seed', 'agui-skill'], ['skill', 'skill']]) {
+    const result = run(args, { AGENTCORE_ENDPOINT: 'http://127.0.0.1:9/agent', TEST_THREAD: 't', TEST_MARKER: 'm' });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.networkRequest, null);
+    assert.match(result.stderr, /expected one mode argument, got 2/);
+    assert.equal(result.stdout, '');
+  }
 });
 
 test('the existing positional modes and the two-step requirements are unchanged', () => {
@@ -100,9 +132,4 @@ test('the existing positional modes and the two-step requirements are unchanged'
   assert.equal(recall.status, 1);
   assert.equal(recall.networkRequest, null);
   assert.match(recall.stderr, /Provide TEST_THREAD and TEST_MARKER/);
-
-  const credentials = run(['skill'], { AGENTCORE_ENDPOINT: 'http://agent.example.com/demo', AGENTCORE_ENDPOINT_API_KEY: 'fixture' });
-  assert.equal(credentials.status, 1);
-  assert.equal(credentials.networkRequest, null);
-  assert.match(credentials.stderr, /Use HTTPS when sending Endpoint credentials/);
 });
