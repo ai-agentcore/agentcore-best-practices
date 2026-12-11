@@ -29,7 +29,7 @@ deepseek-harness/
 | 协议与流式输出 | 支持 AG-UI 和 OpenAI Chat Completions。推理和正文分别流式返回，输出截断时保留已生成的正文，并返回结束原因和可用的 token 用量。 |
 | 身份与工具权限 | 支持固定 API Key 和用户 JWT 入口。会话按调用者隔离，MCP 可按 Agent、工具名和用户授权。 |
 | 会话持久化 | 成功完成的一轮写入 NAS。实例替换后，同一用户可用原会话 ID 继续对话。 |
-| 跨会话记忆 | 已接入 MemoryStore 的写入和召回。杭州预发的跨会话召回验收尚未通过。 |
+| 跨会话记忆 | 已接入 MemoryStore 的写入和召回，记忆按用户和 Agent 隔离。部署后按「验证跨会话记忆」一节的两步脚本自行复现写入与独立会话召回。 |
 
 ## 在 AgentCore 中部署和使用
 
@@ -62,3 +62,50 @@ deepseek-harness/
      -H 'x-session-id: demo-1' \
      -d '{"model":"agentcore","stream":true,"messages":[{"role":"user","content":"用一句话介绍你自己。"}]}'
    ```
+
+## 验证跨会话记忆
+
+跨会话记忆由 MemoryStore 承载：一轮对话结束后，运行时把这一轮的问答写入 MemoryStore，再由其异步提取偏好；召回时按当前用户和 Agent 检索相关记忆并拼进系统提示。所以验证要分两次运行仓库自带的 `tests/e2e/verify.mjs`：先写入（`memory-seed`），再在另一个会话里召回（`memory-recall`）。
+
+开始前确认两件事：目标 Agent 已开启 MemoryStore，写入和召回用的是同一份记忆存储；两步使用同一个调用者身份（固定 API Key 入口即同一个 `DSH_OWNER_ID`），因为记忆按用户和 Agent 隔离，换身份就查不到刚写入的内容。
+
+`AGENTCORE_ENDPOINT` 指向已部署 Agent 的基础地址，即控制台给出的、含完整 Agent 路径的地址，不要写到 `ag-ui/agent` 这一级；下面的值都是占位，替换成自己的。`AGENTCORE_ENDPOINT_API_KEY` 对应固定 API Key 入口，多用户部署改用 `AGENTCORE_USER_JWT`；两者只要带凭证，脚本就要求 HTTPS（localhost 除外）。
+
+每一批验证都要新生成 `TEST_THREAD` 和 `TEST_MARKER`，不要沿用示例值或上一批的值：脚本把 `TEST_THREAD` 直接当作请求的会话 ID（AG-UI 的 `threadId` 与 `x-agentcore-session-id`），每次运行只换新的 `runId`，会话 ID 不变时运行时按同一会话读取并恢复历史。也就是说，用同一个 `TEST_THREAD` 重跑，上一轮的回答仍在上下文里，召回没生效也可能因为旧回答含 `TEST_MARKER` 而通过。同批的 `memory-seed` 和 `memory-recall` 之间必须保持不变。
+
+```bash
+cd deepseek-harness
+export AGENTCORE_ENDPOINT="https://<agent-endpoint-host>/<agent-path>"
+export AGENTCORE_ENDPOINT_API_KEY="<api-key>"
+# 每一批验证都生成一组新值；同批的 seed 和 recall 共用这一组，中途不要改
+export TEST_THREAD="dsh-memory-$(node -e 'console.log(require("node:crypto").randomUUID())')"
+export TEST_MARKER="周报配色-$(node -e 'console.log(require("node:crypto").randomUUID())')"
+```
+
+`TEST_THREAD` 是会话 ID 前缀，也会出现在对话内容里，用来区分不同批次的验证；`TEST_MARKER` 是要被记住的偏好内容，取值随机，避免被猜中或与历史回答重合。然后按顺序执行：
+
+```bash
+node tests/e2e/verify.mjs memory-seed
+sleep 120   # 偏好提取是异步的，留出提取时间再召回
+node tests/e2e/verify.mjs memory-recall
+```
+
+- `memory-seed` 用 `TEST_THREAD` 作会话 ID 发起一轮 AG-UI 对话，请 Agent 记住 `TEST_MARKER`。这一步只要求整轮正常结束，不会断言回复内容，也不代表写入已经成功。
+- `memory-recall` 用 `TEST_THREAD-recall` 发起另一轮对话，问同一项目下的偏好，并断言回答里包含 `TEST_MARKER`。这个会话 ID 在本批里是第一次使用，没有历史可依赖，答对才说明召回走的是 MemoryStore，而不是上一轮的上下文。
+
+两条命令都以退出码 0 结束，各打印一行 JSON，`passed` 为 `true` 即验证通过：
+
+```json
+{"phase":"memory-seed","thread":"dsh-memory-<uuid>","passed":true}
+{"phase":"memory-recall","thread":"dsh-memory-<uuid>-recall","passed":true}
+```
+
+召回失败时脚本以非零退出码结束并抛出 `The separate session did not recall the preference`。这句只说明召回会话的最终回答里没有出现 `TEST_MARKER`，既不能断定写入或提取失败，也不能断定记忆没有被检索到。按日志和证据分步排查：
+
+- 日志出现 `dsh.memory.record_failed`：这一轮写入失败或结果无法确认（MemoryStore 未确认两条事件都已存储时，运行时按失败处理）。该轮对话本身仍算成功，所以 seed 阶段不会有报错。
+- 日志出现 `dsh.memory.recall_failed`：召回调用本身抛错，本轮不注入检索到的记忆；回答里没有 marker 属预期，先解决这个异常。
+- 两条日志都没有：不能直接归为“已检索到、模型未使用”。检索正常返回空列表时同样不报错也不记录日志，所以“无异常日志”区分不了未命中与命中后未用。只有拿到独立的命中证据（例如同一问题的检索结果或链路上确实出现了该记忆条目）之后，才把这种情况归为模型没在回答里使用记忆，再去调提示词。
+
+两类日志都没有时，先确认两步是否同一身份、Agent 是否开启 MemoryStore、以及从 seed 到 recall 之间是否留足了提取时间。连接失败或 401/403 则先核对 `AGENTCORE_ENDPOINT` 是否包含完整 Agent 路径、凭证是否属于该 Agent；如果对话本身报错，脚本会带出 AG-UI `RUN_ERROR` 的 code 和 message。
+
+首次召回失败、怀疑只是提取偏慢时，可以保持这组变量重跑一次 `memory-recall` 看是否转为通过。但这等于在同一个 `TEST_THREAD-recall` 会话里续跑，不是新的独立验收；要重新验收，换一组全新的 `TEST_THREAD` 和 `TEST_MARKER`，从 `memory-seed` 开始完整重跑。
