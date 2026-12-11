@@ -100,11 +100,11 @@ node tests/e2e/verify.mjs memory-recall
 {"phase":"memory-recall","thread":"dsh-memory-<uuid>-recall","passed":true}
 ```
 
-召回失败时脚本以非零退出码结束并抛出 `The separate session did not recall the preference`。这句只说明召回会话的最终回答里没有出现 `TEST_MARKER`，并不能断定写入或提取失败，至少有三类原因要分别排查：
+召回失败时脚本以非零退出码结束并抛出 `The separate session did not recall the preference`。这句只说明召回会话的最终回答里没有出现 `TEST_MARKER`，既不能断定写入或提取失败，也不能断定记忆没有被检索到。按日志和证据分步排查：
 
-- 记忆没进 MemoryStore：运行时日志出现 `dsh.memory.record_failed`，表示这一轮的写入被 MemoryStore 拒绝；该轮对话本身仍算成功，所以 seed 阶段不会有报错。
-- 检索异常：日志出现 `dsh.memory.recall_failed`，表示召回调用失败，运行时按“无记忆”继续，回答自然不含 marker。
-- 记忆检索到了但模型没在回答里用上：日志无上述两条，属于提问方式或模型行为问题，可换更明确的提示词重试。
+- 日志出现 `dsh.memory.record_failed`：这一轮写入失败或结果无法确认（MemoryStore 未确认两条事件都已存储时，运行时按失败处理）。该轮对话本身仍算成功，所以 seed 阶段不会有报错。
+- 日志出现 `dsh.memory.recall_failed`：召回调用本身抛错，本轮不注入检索到的记忆；回答里没有 marker 属预期，先解决这个异常。
+- 两条日志都没有：不能直接归为“已检索到、模型未使用”。检索正常返回空列表时同样不报错也不记录日志，所以“无异常日志”区分不了未命中与命中后未用。只有拿到独立的命中证据（例如同一问题的检索结果或链路上确实出现了该记忆条目）之后，才把这种情况归为模型没在回答里使用记忆，再去调提示词。
 
 两类日志都没有时，先确认两步是否同一身份、Agent 是否开启 MemoryStore、以及从 seed 到 recall 之间是否留足了提取时间。连接失败或 401/403 则先核对 `AGENTCORE_ENDPOINT` 是否包含完整 Agent 路径、凭证是否属于该 Agent；如果对话本身报错，脚本会带出 AG-UI `RUN_ERROR` 的 code 和 message。
 
