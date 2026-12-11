@@ -29,7 +29,7 @@ deepseek-harness/
 | 协议与流式输出 | 支持 AG-UI 和 OpenAI Chat Completions。推理和正文分别流式返回，输出截断时保留已生成的正文，并返回结束原因和可用的 token 用量。 |
 | 身份与工具权限 | 支持固定 API Key 和用户 JWT 入口。会话按调用者隔离，MCP 可按 Agent、工具名和用户授权。 |
 | 会话持久化 | 成功完成的一轮写入 NAS。实例替换后，同一用户可用原会话 ID 继续对话。 |
-| 跨会话记忆 | 已接入 MemoryStore 的写入和召回。杭州预发的跨会话召回验收尚未通过。 |
+| 跨会话记忆 | 已接入 MemoryStore 的写入和召回，记忆按用户和 Agent 隔离。部署后按「验证跨会话记忆」一节的两步脚本自行复现写入与独立会话召回。 |
 
 ## 在 AgentCore 中部署和使用
 
@@ -62,3 +62,40 @@ deepseek-harness/
      -H 'x-session-id: demo-1' \
      -d '{"model":"agentcore","stream":true,"messages":[{"role":"user","content":"用一句话介绍你自己。"}]}'
    ```
+
+## 验证跨会话记忆
+
+跨会话记忆由 MemoryStore 承载：一轮对话结束后，运行时把这一轮的问答写入 MemoryStore，再由其异步提取偏好；召回时按当前用户和 Agent 检索相关记忆并拼进系统提示。所以验证要分两次运行仓库自带的 `tests/e2e/verify.mjs`：先写入（`memory-seed`），再在另一个会话里召回（`memory-recall`）。
+
+开始前确认两件事：目标 Agent 已开启 MemoryStore，写入和召回用的是同一份记忆存储；两步使用同一个调用者身份（固定 API Key 入口即同一个 `DSH_OWNER_ID`），因为记忆按用户和 Agent 隔离，换身份就查不到刚写入的内容。
+
+`AGENTCORE_ENDPOINT` 指向已部署 Agent 的基础地址，即控制台给出的、含完整 Agent 路径的地址，不要写到 `ag-ui/agent` 这一级；下面的值都是占位，替换成自己的。`AGENTCORE_ENDPOINT_API_KEY` 对应固定 API Key 入口，多用户部署改用 `AGENTCORE_USER_JWT`；两者只要带凭证，脚本就要求 HTTPS（localhost 除外）。
+
+```bash
+cd deepseek-harness
+export AGENTCORE_ENDPOINT="https://<agent-endpoint-host>/<agent-path>"
+export AGENTCORE_ENDPOINT_API_KEY="<api-key>"
+export TEST_THREAD="dsh-memory-check-1"
+export TEST_MARKER="周报用深蓝配色"
+```
+
+`TEST_THREAD` 是会话 ID 前缀，也会出现在对话内容里，用来区分不同批次的验证；`TEST_MARKER` 是要被记住的偏好内容。两个阶段读同一组变量，中途不要改，否则新会话里问的内容和写进去的对不上。然后按顺序执行：
+
+```bash
+node tests/e2e/verify.mjs memory-seed
+node tests/e2e/verify.mjs memory-recall
+```
+
+- `memory-seed` 用 `TEST_THREAD` 作会话 ID 发起一轮 AG-UI 对话，请 Agent 记住 `TEST_MARKER`。这一步只要求整轮正常结束，不会断言回复内容。
+- `memory-recall` 不复用原会话 ID，而是用 `TEST_THREAD-recall` 另起独立会话，问同一项目下的偏好，并断言回答里包含 `TEST_MARKER`。会话是新的，答对说明召回走的是 MemoryStore，而不是上一轮的上下文。
+
+偏好提取是异步的。第一次召回答不上来，先保持这组变量等几十秒再重跑一次 `memory-recall`：召回只读，重跑不会重复写入记忆。
+
+两条命令都以退出码 0 结束，各打印一行 JSON，`passed` 为 `true` 即验证通过：
+
+```json
+{"phase":"memory-seed","thread":"dsh-memory-check-1","passed":true}
+{"phase":"memory-recall","thread":"dsh-memory-check-1-recall","passed":true}
+```
+
+召回失败时脚本以非零退出码结束并抛出 `The separate session did not recall the preference`，说明写入或提取没进入 MemoryStore，按顺序排查：两步身份是否一致、Agent 是否开启 MemoryStore、等待时间是否足够。连接失败或 401/403 则先核对 `AGENTCORE_ENDPOINT` 是否包含完整 Agent 路径、凭证是否属于该 Agent；如果对话本身报错，脚本会带出 AG-UI `RUN_ERROR` 的 code 和 message。
