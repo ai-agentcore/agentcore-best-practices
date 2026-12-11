@@ -28,7 +28,7 @@ const APP_FILES = {
   'node_modules/.bin/dep': '#!/usr/bin/env node\n',
 };
 
-async function writeAppTree(app, { entry }) {
+async function writeAppTree(app, { entry, packages }) {
   for (const [rel, content] of Object.entries(APP_FILES)) {
     if (!entry && rel === 'dist/main.js') continue;
     const target = join(app, rel);
@@ -39,6 +39,17 @@ async function writeAppTree(app, { entry }) {
     const extra = join(app, 'dist/extra');
     await mkdir(extra, { recursive: true });
     await writeFile(join(extra, 'index.js'), 'export {}; // keeps dist non-empty without the entry\n');
+  }
+  // Filler packages make the entry list as long as a real node_modules tree, so
+  // the archive check has to consume more than one pipe buffer of entries.
+  for (let index = 0; index < packages; index++) {
+    const name = index.toString().padStart(4, '0');
+    const pkg = join(app, 'node_modules', `pkg-${name}`);
+    const lib = join(pkg, 'lib');
+    await mkdir(lib, { recursive: true });
+    await writeFile(join(pkg, 'package.json'), `{"name":"pkg-${name}","version":"1.0.0"}\n`);
+    await writeFile(join(pkg, 'index.js'), `module.exports = ${index};\n`);
+    for (let file = 0; file < 10; file++) await writeFile(join(lib, `module-${file}.js`), `export const value = ${file};\n`);
   }
 }
 
@@ -76,7 +87,7 @@ case "$1" in
 esac
 `;
 
-async function sandbox(t, { entry = true, platform = 'linux/amd64' } = {}) {
+async function sandbox(t, { entry = true, platform = 'linux/amd64', packages = 0 } = {}) {
   // The stub commands are injected through PATH, and a colon in a PATH entry
   // splits it, so the sandbox never lives under a base path containing one.
   const base = tmpdir().includes(':') ? '/tmp' : tmpdir();
@@ -88,7 +99,7 @@ async function sandbox(t, { entry = true, platform = 'linux/amd64' } = {}) {
   await mkdir(app, { recursive: true });
   await mkdir(join(stubs), { recursive: true });
   await mkdir(outDir, { recursive: true });
-  await writeAppTree(app, { entry });
+  await writeAppTree(app, { entry, packages });
   const dockerLog = join(root, 'docker.log');
   await writeFile(join(stubs, 'docker'), DOCKER_STUB);
   await chmod(join(stubs, 'docker'), 0o755);
@@ -177,6 +188,24 @@ exec "$STUB_REAL_ZIP" "$@"
   const retried = runPackager(box, { env: { STUB_ZIP_CALLS: counter, STUB_REAL_ZIP: zip } });
   assert.equal(retried.status, 0, `the retry on the same path must succeed, stderr: ${retried.stderr}`);
   assert.ok(entriesOf(box.output).includes('dist/main.js'));
+});
+
+test('a real scale package with a long entry list is published', { skip, timeout: 300000 }, async t => {
+  const box = await sandbox(t, { packages: 200 });
+  const result = runPackager(box);
+  assert.equal(result.status, 0, `expected a large but valid package to be published, stderr: ${result.stderr}`);
+
+  const listing = spawnSync('unzip', ['-Z1', box.output], { encoding: 'utf8' });
+  assert.equal(listing.status, 0);
+  const entries = listing.stdout.split('\n').filter(Boolean);
+  // A list this long is what used to break the check: a reader that stops early
+  // leaves the lister writing into a closed pipe, and pipefail turns that into a
+  // failure for an otherwise valid package.
+  assert.ok(listing.stdout.length > 64 * 1024, `the entry list must exceed one pipe buffer, got ${listing.stdout.length} bytes`);
+  assert.ok(entries.includes('dist/main.js'), 'the deployment entry must stay in the archive');
+  assert.ok(entries.includes('node_modules/pkg-0000/lib/module-9.js'), 'filler packages must be archived');
+  assert.ok(entries.includes('node_modules/pkg-0199/index.js'));
+  assert.deepEqual(await leftovers(box.outDir), [], 'no temporary file may stay next to a published archive');
 });
 
 test('an existing target file is never overwritten or removed', { skip }, async t => {

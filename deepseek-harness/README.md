@@ -60,7 +60,7 @@ dist/main.js
 | 镜像不是 `linux/amd64` | 1 | `AgentCore code packages require a linux/amd64 image` |
 | `docker create`、`docker cp` 失败 | 1 | `docker create failed` / `docker cp failed for container <id>` |
 | 压缩写到一半失败 | 1 | `zip failed; nothing was published to the target path` |
-| 生成的 ZIP 不可读，或缺少 `dist/main.js` | 1 | `the generated ZIP cannot be read ...` / `the generated ZIP does not contain dist/main.js ...` |
+| 生成的 ZIP 不可读、条目清单读不出来，或缺少 `dist/main.js` | 1 | `the generated ZIP cannot be read ...` / `the entry list of the generated ZIP cannot be read ...` / `the generated ZIP does not contain dist/main.js ...` |
 | 无法在目标目录建临时文件，或无法把校验通过的包发布到目标路径 | 1 | `cannot write next to <path>` / `cannot publish the archive to <path> ...` |
 
 因为失败时不留残留，修好原因后直接重跑同一条命令即可，不需要先手动清理目标路径：

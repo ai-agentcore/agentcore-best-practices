@@ -65,13 +65,18 @@ docker cp "$container:/app/." "$stage" || die "docker cp failed for container $c
     -x '*.map' '*.d.ts' '*.d.cts' '*/.bin/*' '*/.package-lock.json'
 ) || die 'zip failed; nothing was published to the target path'
 
+# The entry list is written to a file rather than piped into a matcher: under
+# `set -o pipefail`, a reader such as `grep -q` exits as soon as it matches,
+# `unzip -Z1` then dies of SIGPIPE (141) while still listing a real node_modules
+# tree, and a valid package would be reported as missing its entry.
 archive_entries() {
   if command -v unzip >/dev/null 2>&1; then
     unzip -Z1 "$1"
   elif command -v zipinfo >/dev/null 2>&1; then
     zipinfo -1 "$1"
   else
-    die 'neither unzip nor zipinfo is available to check the generated ZIP'
+    echo 'package-code: neither unzip nor zipinfo is available to check the generated ZIP' >&2
+    return 1
   fi
 }
 
@@ -85,8 +90,12 @@ archive_is_readable() {
   fi
 }
 
+entries="$publish_stage/entries.txt"
+
 archive_is_readable "$archive" || die 'the generated ZIP cannot be read; nothing was published to the target path'
-archive_entries "$archive" | grep -qx 'dist/main.js' \
+archive_entries "$archive" > "$entries" \
+  || die 'the entry list of the generated ZIP cannot be read; nothing was published to the target path'
+grep -qx 'dist/main.js' "$entries" \
   || die 'the generated ZIP does not contain dist/main.js; nothing was published to the target path'
 
 if ! ln "$archive" "$output" 2>/dev/null; then
