@@ -48,6 +48,29 @@ dist/main.js
    4123456                    1873 files
 ```
 
+### 打包失败时的输出和重试
+
+`package-code.sh` 不会直接往目标路径写内容：它先写到目标目录下的临时文件，只有 ZIP 能被完整读取、且根目录含 `dist/main.js` 时，才用同一个文件系统上的硬链接把它发布成你指定的路径。所以目标路径上要么是完整包，要么什么都没有，不会留下半成品。
+
+失败时脚本以非零退出码结束，stderr 上有一行 `package-code: ...` 说明卡在哪一步，并删除本次生成的临时文件和 `docker create` 出来的临时容器：
+
+| 情况 | 退出码 | stderr 提示 |
+| --- | --- | --- |
+| 参数不是两个、目标不是绝对 `.zip` 路径，或目标文件已存在 | 2 | `Usage: ...`，已存在时附带 `Refusing to overwrite existing file: <path>` |
+| 镜像不是 `linux/amd64` | 1 | `AgentCore code packages require a linux/amd64 image` |
+| `docker create`、`docker cp` 失败 | 1 | `docker create failed` / `docker cp failed for container <id>` |
+| 压缩写到一半失败 | 1 | `zip failed; nothing was published to the target path` |
+| 生成的 ZIP 不可读、条目清单读不出来，或缺少 `dist/main.js` | 1 | `the generated ZIP cannot be read ...` / `the entry list of the generated ZIP cannot be read ...` / `the generated ZIP does not contain dist/main.js ...` |
+| 无法在目标目录建临时文件，或无法把校验通过的包发布到目标路径 | 1 | `cannot write next to <path>` / `cannot publish the archive to <path> ...` |
+
+因为失败时不留残留，修好原因后直接重跑同一条命令即可，不需要先手动清理目标路径：
+
+```bash
+bash scripts/package-code.sh dsh-practice /tmp/dsh-practice.zip
+```
+
+脚本从不覆盖已存在的文件：上一次已经成功生成的包还在时，重跑会以退出码 2 拒绝执行且原文件保持原样，换个新路径或先确认不再需要旧包再手动删除。
+
 两种部署用的制品不同，不要混用：
 
 - 代码包部署上传的是上面核对过的 ZIP，由 `package-code.sh` 从镜像生成，控制台部署类型选 Node.js 24。
