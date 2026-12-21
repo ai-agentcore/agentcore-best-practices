@@ -30,6 +30,7 @@ deepseek-harness/
 - Node.js `>=22.22.0`（`package.json` 的 `engines.node`；部署镜像用的是 Node.js 24，见 `Dockerfile`）。npm 随 Node 安装，不需要额外安装测试框架。
 - 首次运行先安装依赖：`npm ci`。仓库带 `package-lock.json`，`npm ci` 按锁文件安装全部依赖，包含 `npm run build` 要用到的 `typescript` 等 devDependencies。
 - 不需要预先配置 `AGENTCORE_*`、`DSH_*` 等部署环境变量：测试自己准备临时目录和本地模型服务。
+- 打包回归 `tests/package-code.test.mjs` 需要 `PATH` 中的 `sh`、`bash` 和 `zip`、`unzip`：用例用 `sh` 探测 `zip`/`unzip`，再用 `bash scripts/package-code.sh` 驱动打包脚本（脚本调用的 `docker` 由测试桩替代，不需要本机装 Docker）。缺少 `zip` 或 `unzip` 时这 9 项会被跳过，测试仍以退出码 0 结束，不能当作有打包覆盖。
 
 命令（取自 `package.json` 的 `scripts`）：
 
@@ -46,7 +47,9 @@ npm run build
 node --test tests/backup.test.mjs
 ```
 
-大部分用例会在用例内通过 SDK 拉起 `node_modules/@deepseek-ai/dsh` 子进程（`--profile sdk`）执行真实的对话循环，默认初始化超时 60 秒；子进程在该时间内没有就绪时，用例报 `initialize timed out after 60000ms waiting for dsh profile "sdk"`，不是断言失败。`tests/backup.test.mjs`、`tests/memory.test.mjs`、`tests/endpoint-identity.test.mjs`、`tests/package-code.test.mjs` 不启动这个子进程，只靠 Node 和已安装依赖即可通过。
+多数测试文件会在用例内通过 SDK 拉起 `node_modules/@deepseek-ai/dsh` 子进程（`--profile sdk`）执行真实的对话循环，默认初始化超时 60 秒；子进程在该时间内没有就绪时，用例报 `initialize timed out after 60000ms waiting for dsh profile "sdk"`，不是断言失败。
+
+`tests/backup.test.mjs`、`tests/memory.test.mjs`、`tests/endpoint-identity.test.mjs` 和 `tests/package-code.test.mjs` 不启动这个子进程：前三个只靠 Node 和已安装依赖即可通过；`tests/package-code.test.mjs` 还需要上面列出的 `sh`、`bash`、`zip`、`unzip`，工具齐全时 9 项打包回归全部通过，缺 `zip` 或 `unzip` 时 9 项会被跳过（`skipped 9`、`pass 0`）且退出码仍为 0，这种输出不代表有打包覆盖。
 
 ## 上传前检查部署包
 
