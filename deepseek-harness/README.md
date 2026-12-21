@@ -21,6 +21,36 @@ deepseek-harness/
     └── e2e/verify.mjs   # 已部署 Endpoint 的端到端验收脚本
 ```
 
+## 本地运行测试
+
+测试在本地直接跑，不需要先部署到 AgentCore。下面的命令都在 `deepseek-harness` 目录下执行。
+
+前置条件：
+
+- Node.js `>=22.22.0`（`package.json` 的 `engines.node`；部署镜像用的是 Node.js 24，见 `Dockerfile`）。npm 随 Node 安装，不需要额外安装测试框架。
+- 首次运行先安装依赖：`npm ci`。仓库带 `package-lock.json`，`npm ci` 按锁文件安装全部依赖，包含 `npm run build` 要用到的 `typescript` 等 devDependencies。
+- 不需要预先配置 `AGENTCORE_*`、`DSH_*` 等部署环境变量：测试自己准备临时目录和本地模型服务。
+- 打包回归 `tests/package-code.test.mjs` 需要 `PATH` 中的 `sh`、`bash` 和 `zip`、`unzip`：用例用 `sh` 探测 `zip`/`unzip`，再用 `bash scripts/package-code.sh` 驱动打包脚本（脚本调用的 `docker` 由测试桩替代，不需要本机装 Docker）。缺少 `zip` 或 `unzip` 时这 9 项会被跳过，测试仍以退出码 0 结束，不能当作有打包覆盖。
+
+命令（取自 `package.json` 的 `scripts`）：
+
+| 命令 | 实际执行 | 说明 |
+| --- | --- | --- |
+| `npm run build` | `tsc` | 把 `src/` 编译到 `dist/`。测试从 `dist/` 导入，改代码后要先构建。 |
+| `npm test` | `npm run build && node --test --test-concurrency=2 tests/*.test.mjs` | 先构建，再用 Node 内置测试运行器跑 `tests/*.test.mjs`，同时最多 2 个测试文件。 |
+| `npm start` | `node dist/main.js` | 启动服务本身，不跑测试；按「在 AgentCore 中部署和使用」配置环境变量后再执行。 |
+
+`npm test` 只匹配 `tests/` 顶层形如 `*.test.mjs` 的文件，`tests/e2e/verify.mjs` 不在其中：它面向已部署的 Endpoint，运行方式见「验证跨会话记忆」。只跑个别测试文件时，先构建再用同一个运行器直接指定文件，例如：
+
+```bash
+npm run build
+node --test tests/backup.test.mjs
+```
+
+多数测试文件会在用例内通过 SDK 拉起 `node_modules/@deepseek-ai/dsh` 子进程（`--profile sdk`）执行真实的对话循环，默认初始化超时 60 秒；子进程在该时间内没有就绪时，用例报 `initialize timed out after 60000ms waiting for dsh profile "sdk"`，不是断言失败。
+
+`tests/backup.test.mjs`、`tests/memory.test.mjs`、`tests/endpoint-identity.test.mjs` 和 `tests/package-code.test.mjs` 不启动这个子进程：前三个只靠 Node 和已安装依赖即可通过；`tests/package-code.test.mjs` 还需要上面列出的 `sh`、`bash`、`zip`、`unzip`，工具齐全时 9 项打包回归全部通过，缺 `zip` 或 `unzip` 时 9 项会被跳过（`skipped 9`、`pass 0`）且退出码仍为 0，这种输出不代表有打包覆盖。
+
 ## 上传前检查部署包
 
 `scripts/package-code.sh` 从 `linux/amd64` 镜像里把 `/app` 取出来，在 ZIP 根目录打包 `package.json`、`profile.patch.yml`、`dist` 和 `node_modules` 四项，并排除 sourcemap、类型声明、`node_modules/.bin` 以及 npm 隐藏锁文件 `node_modules/.package-lock.json`（`-x '*/.package-lock.json'` 只匹配这个隐藏文件，深层依赖目录里的 `package-lock.json` 仍会留在包内）。所以 ZIP 根目录就是镜像 `/app` 的内容（去掉上述构建副产物），启动入口在包内的相对路径是 `dist/main.js`，与 Dockerfile 末尾的 `CMD ["node","dist/main.js"]` 同一条命令：代码包部署时它相对解压后的包根目录，镜像部署时它相对镜像的工作目录 `/app`。
